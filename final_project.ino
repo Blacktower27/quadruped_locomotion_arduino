@@ -20,28 +20,28 @@ int num_joint_in_leg = 2;
 float init_time = 5.0f;
 
 // -------------------- 每条腿独立参数 --------------------
-float semicircle_start_x[4] = {0.0f, 0.0f, -4.0f, -4.0f};
+float semicircle_start_x[4] = {6.5f, 6.5f, -10.0f, -10.0f};
 float semicircle_start_y[4] = {8.0f, 8.0f, 8.0f, 8.0f};
-float semicircle_end_x[4]   = {4.0f,  4.0f,  0.0f,  0.0f};
+float semicircle_end_x[4]   = {14.5f,  14.5f,  0.0f,  0.0f};
 float semicircle_end_y[4]   = {8.0f, 8.0f, 8.0f, 8.0f};
-float semicircle_height[4]  = {4.0f,  4.0f,  4.0f,  4.0f};
+float semicircle_height[4]  = {5.0f,  5.0f,  4.0f,  4.0f};
 
 // -------------------- 每条腿的直线时间 -------------------
-float total_cycle = 2.0f; // 固定周期 1 秒
-float straight_time[4] = {1.0f, 1.0f, 1.0f, 1.0f}; // 每条腿单独设置
+float total_cycle = 4.0f; // 固定周期 1 秒
+float straight_time[4] = {3.0f, 3.0f, 3.0f, 3.0f}; // 每条腿单独设置
 // float phase_offset[4] = {0.0f, 0.0f, 0.0f, 0.0f}; // 单位：周期（0–1）
 // float phase_offset[4] = {0.0f, 0.5f, 0.5f, 0.0f};   // trot
 // float phase_offset[4] = {0.0f, 0.0f, 0.5f, 0.5f};   // pace
 // float phase_offset[4] = {0.0f, 0.0f, 0.5f, 0.5f};   // bound
-float phase_offset[4] = {0.0f, 0.25f, 0.5f, 0.75f}; // walkA
+// float phase_offset[4] = {0.0f, 0.25f, 0.5f, 0.75f}; // walkA
 // float phase_offset[4] = {0.0f, 0.5f, 0.75f, 0.25f}; // walkB
 // float phase_offset[4] = {0.0f, 0.33f, 0.66f, 0.99f}; // crawl
 // float phase_offset[4] = {0.0f, 0.0f, 0.0f, 0.0f};   // pronk
-
+float phase_offset[4] = {0.0f, 0.5f, 0.45f, 0.05f};  
 
 
 float L1[4] = {6.5f, 6.5f, 6.5f, 6.5f};
-float L2[4] = {8.0f, 8.0f, 8.0f, 8.0f};
+float L2[4] = {7.5f, 7.5f, 5.5f, 5.5f};
 
 // Servo IDs for each leg: [hip, knee]
 uint8_t IDs[4][2] = {
@@ -63,7 +63,7 @@ uint8_t Directions[4][2] = {
 int Leg_zeroing_offset[4][2] = {
   {60, 120},
   {120, 60},
-  {60, 300}, 
+  {60, 300}, //300
   {120, 240},
 };
 
@@ -128,6 +128,65 @@ void get_semicircle_target(int leg, float t_sec, float &x, float &y) {
   }
 }
 
+// -------------------- 矩形轨迹生成函数 --------------------
+void get_rectangular_target(int leg, float t_sec, float &x, float &y) {
+  float T = total_cycle;
+  
+  // 1. 计算带相位的归一化时间
+  float t = t_sec + phase_offset[leg] * T;
+  while (t >= T) t -= T;
+
+  // 2. 定义关键时间节点
+  float t_stance = straight_time[leg]; // 支撑相时间（脚在地上的时间）
+  float t_swing = T - t_stance;        // 摆动相总时间（脚在空中的时间）
+
+  // 为了画出长方形，我们需要把摆动相分为：抬起 -> 平移 -> 放下
+  // 这里按比例分配时间：15%抬起，70%平移，15%放下
+  float t_lift   = t_swing * 0.15f;
+  float t_return = t_swing * 0.70f;
+  float t_drop   = t_swing - t_lift - t_return;
+
+  // 3. 定义关键坐标
+  // 注意：Y轴向下为正，所以抬腿时 Y 值变小 (y_ground -> y_air)
+  float y_ground = semicircle_end_y[leg];            // 地面高度 (如 8.0)
+  float y_air    = y_ground - semicircle_height[leg]; // 空中高度 (如 4.0)
+  
+  // 支撑相是从 End 移动到 Start (向后划)，摆动相是从 Start 回到 End (向前迈)
+  float x_front = semicircle_end_x[leg];   
+  float x_back  = semicircle_start_x[leg]; 
+
+  // 4. 状态机：根据当前时间 t 决定处于长方形的哪条边
+  
+  // --- 阶段 A: 支撑相 (Stance) ---
+  // 动作：脚在地上，水平向后划 (X: Front -> Back, Y: Ground)
+  if (t < t_stance) {
+    float alpha = t / t_stance; // 0.0 -> 1.0
+    x = x_front - alpha * (x_front - x_back);
+    y = y_ground;
+  }
+  // --- 阶段 B: 抬腿 (Lift) ---
+  // 动作：垂直向上 (X: Back, Y: Ground -> Air)
+  else if (t < t_stance + t_lift) {
+    float alpha = (t - t_stance) / t_lift;
+    x = x_back;
+    y = y_ground - alpha * (y_ground - y_air);
+  }
+  // --- 阶段 C: 空中回摆 (Return) ---
+  // 动作：水平向前迈 (X: Back -> Front, Y: Air)
+  else if (t < t_stance + t_lift + t_return) {
+    float alpha = (t - t_stance - t_lift) / t_return;
+    x = x_back + alpha * (x_front - x_back);
+    y = y_air;
+  }
+  // --- 阶段 D: 落腿 (Drop) ---
+  // 动作：垂直向下 (X: Front, Y: Air -> Ground)
+  else {
+    float alpha = (t - t_stance - t_lift - t_return) / t_drop;
+    x = x_front;
+    y = y_air + alpha * (y_ground - y_air);
+  }
+}
+
 
 // -------------------- Setup --------------------
 void setup() {
@@ -182,12 +241,13 @@ void loop() {
 
   // 正常运行阶段
   float temp_t = t - init_time;
-  for (int leg = 3; leg < total_legs; leg++) {
+  for (int leg = 0; leg < total_legs; leg++) {
     float x_ref, y_ref;
-    get_semicircle_target(leg, temp_t, x_ref, y_ref);
+    // get_semicircle_target(leg, temp_t, x_ref, y_ref);
+    get_rectangular_target(leg, temp_t, x_ref, y_ref);
 
     float theta1 = 0.0f, theta2 = 0.0f;
-    elbow_down = (leg < 2) ? false : true;
+    // elbow_down = (leg < 2) ? false : true;
     inverse_kinematics(leg, x_ref, y_ref, theta1, theta2, elbow_down);
 
     float thetas[2] = {theta1, theta2};
